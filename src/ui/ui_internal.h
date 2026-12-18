@@ -192,6 +192,8 @@ typedef struct ui_edit {
     size_t   orig_cap;
     bool     drag;
     uint64_t blink0;
+    ui_id    menu_id;               /* field whose right click menu is open */
+    size_t   menu_lo, menu_hi;      /* text the menu acts on (byte range) */
 } ui_edit;
 
 /* internal interaction flag: menu bar titles stay hoverable over popups */
