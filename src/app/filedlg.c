@@ -19,13 +19,60 @@
 #include "app_internal.h"
 
 #include <stdlib.h>
+#include <string.h>
 
 struct app_filedlg_ticket {
     app_filedlg_ticket *next;
     app                *a;          /* NULL once the app is gone (orphan) */
     app_files_fn        cb;
     void               *ud;
+    /* what the native dialog was asked, for the built-in fallback (#1) */
+    app_filedlg_kind    kind;
+    pal_filter         *f;          /* one block with the strings */
+    int                 nf;
+    char               *def;
 };
+
+static void ticket_free(app_filedlg_ticket *t)
+{
+    free(t->f);
+    free(t->def);
+    free(t);
+}
+
+/* PAINTC_FILE_DIALOG=builtin skips the system dialog */
+static bool want_builtin(void)
+{
+    const char *v = getenv("PAINTC_FILE_DIALOG");
+    return v && (strcmp(v, "builtin") == 0 || strcmp(v, "internal") == 0);
+}
+
+static void copy_request(app_filedlg_ticket *t, app_filedlg_kind kind, const pal_filter *f,
+                         int nf, const char *def)
+{
+    size_t strings = 0;
+    t->kind = kind;
+    t->def = def ? app_strdup(def) : NULL;
+    if (!f || nf <= 0) return;
+    for (int i = 0; i < nf; i++)
+        strings += strlen(f[i].name ? f[i].name : "") + strlen(f[i].pattern ? f[i].pattern : "*") + 2u;
+    t->f = (pal_filter *)malloc((size_t)nf * sizeof *t->f + strings);
+    if (!t->f) return;
+    {
+        char *sp = (char *)(t->f + nf);
+        for (int i = 0; i < nf; i++) {
+            const char *nm = f[i].name ? f[i].name : "", *pt = f[i].pattern ? f[i].pattern : "*";
+            size_t ln = strlen(nm) + 1u, lp = strlen(pt) + 1u;
+            memcpy(sp, nm, ln);
+            t->f[i].name = sp;
+            sp += ln;
+            memcpy(sp, pt, lp);
+            t->f[i].pattern = sp;
+            sp += lp;
+        }
+    }
+    t->nf = nf;
+}
 
 static app_filedlg_ticket *g_orphans;   /* tickets of destroyed apps, until pal answers */
 
@@ -45,8 +92,15 @@ static void ticket_done(void *ud, const char *const *paths, int n, int filter)
     app *a = t->a;
     app_files_fn cb = t->cb;
     void *cud = t->ud;
+    if (filter == PAL_DIALOG_FAILED && a && !a->tearing_down) {
+        /* no system dialog (no portal, no zenity): the ticket stays open
+         * and the built-in dialog answers it */
+        pal_log(PAL_LOG_INFO, "file dialog: using the built-in dialog");
+        app_filebrowser(a, t->kind, t->f, t->nf, t->def, ticket_done, t);
+        return;
+    }
     unlink_from(a ? &a->filedlgs : &g_orphans, t);
-    free(t);
+    ticket_free(t);
     if (a && cb) {
         bool any = paths && n > 0;
         cb(a, any ? paths : NULL, any ? n : 0, any ? filter : -1, cud);
@@ -72,9 +126,12 @@ void app_filedlg(app *a, app_filedlg_kind kind, const pal_filter *f, int nf, con
     t->a = a;
     t->cb = cb;
     t->ud = ud;
+    copy_request(t, kind, f, nf, def);
     t->next = a->filedlgs;
     a->filedlgs = t;
-    if (a->filedlg_show)
+    if (!a->filedlg_show && want_builtin())
+        app_filebrowser(a, kind, f, nf, def, ticket_done, t);
+    else if (a->filedlg_show)
         a->filedlg_show(a, kind, f, nf, def, ticket_done, t);
     else if (kind == APP_FILEDLG_SAVE)
         pal_dialog_save(a->win, f, nf, def, ticket_done, t);

@@ -361,6 +361,7 @@ typedef struct dlg_req {
     char                **paths;
     int                   n;
     int                   filter;
+    bool                  failed;      /* the dialog could not be shown */
 } dlg_req;
 
 static pal__spin     g_dlg_lock;
@@ -422,6 +423,7 @@ static void SDLCALL dlg_done(void *ud, const char *const *list, int filter)
     dlg_req *r = (dlg_req *)ud;
     r->filter = filter;
     if (!list) {
+        r->failed = true;
         pal_log(PAL_LOG_WARN, "file dialog failed: %s", SDL_GetError());
     } else {
         int n = 0;
@@ -505,7 +507,7 @@ static void dlg_deliver(void)
         dlg_req *next = r->next;
         if (r->cb)
             r->cb(r->ud, r->n > 0 ? (const char *const *)r->paths : NULL, r->n,
-                  r->n > 0 ? r->filter : -1);
+                  r->n > 0 ? r->filter : (r->failed ? PAL_DIALOG_FAILED : -1));
         dlg_free(r);
         r = next;
     }

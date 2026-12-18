@@ -376,6 +376,11 @@ void     app_dialogs_free(app *a);
 void     app_filedlg(app *a, app_filedlg_kind kind, const pal_filter *f, int nf,
                      const char *def, app_files_fn cb, void *ud);
 int      app_filedlg_pending(const app *a);
+/* filebrowser.c: the built-in Open / Save As dialog, used when the system
+ * cannot show one (issue #1) or with PAINTC_FILE_DIALOG=builtin. Answers cb
+ * exactly once like a native dialog. */
+void     app_filebrowser(app *a, app_filedlg_kind kind, const pal_filter *f, int nf,
+                         const char *def, pal_paths_fn cb, void *ud);
 /* Answer every open native dialog of a as cancelled (app_destroy); their
  * late answers from pal are dropped. */
 void     app_filedlgs_cancel(app *a);

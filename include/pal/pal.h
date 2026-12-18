@@ -124,7 +124,10 @@ typedef struct pal_filter {
 } pal_filter;
 
 /* paths is NULL and n is 0 when the user cancelled. filter is the index of
- * the selected filter, or -1 when unknown. Called on the main thread. */
+ * the selected filter, or -1 when unknown. When the system could not show a
+ * dialog at all (no xdg-desktop-portal and no zenity on Linux) paths is NULL
+ * and filter is PAL_DIALOG_FAILED. Called on the main thread. */
+#define PAL_DIALOG_FAILED (-2)
 typedef void (*pal_paths_fn)(void *ud, const char *const *paths, int n, int filter);
 
 void pal_dialog_open(pal_window *w, const pal_filter *f, int nf,

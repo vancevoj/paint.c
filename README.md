@@ -23,6 +23,10 @@ attribution of the Paint.NET 3.36 blend math.
   source code: the [latest release](https://github.com/vancevoj/paint.c/releases/latest).
 * **macOS:** build from source (docs/BUILDING.md).
 
+On Linux, Open and Save As use the desktop's file chooser (xdg-desktop-portal
+or zenity). Without either, paint.c falls back to its own file dialog. Set
+`PAINTC_FILE_DIALOG=builtin` to always use it.
+
 ## Plugins (optional downloads)
 
 paint.c runs native effect plugins. The official ones below are separate
