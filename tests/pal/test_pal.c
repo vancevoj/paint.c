@@ -1310,7 +1310,7 @@ static void t_dialogs(void)
     CHECK(got[0].calls == 1 && got[0].n == 2 && got[0].filter == 1);
     CHECK(strcmp(got[0].first, "/x/\xC3\xA9.png") == 0);
     CHECK(got[1].calls == 1 && got[1].n == 0 && got[1].filter == -1);
-    CHECK(got[2].calls == 1 && got[2].n == 0 && got[2].filter == -1);
+    CHECK(got[2].calls == 1 && got[2].n == 0 && got[2].filter == PAL_DIALOG_FAILED);   /* error: not a cancel */
     CHECK(got[0].order < got[1].order && got[1].order < got[2].order);
     pal_pump();                               /* each result exactly once */
     CHECK(got[0].calls == 1 && got[1].calls == 1 && got[2].calls == 1);
