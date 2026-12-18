@@ -658,6 +658,40 @@ static void s_angle(ui_ctx *ctx, void *ud)
     ui_layout_pop(ctx);
 }
 
+/* issue #3: right click on a field opens Cut / Copy / Paste / Select All,
+ * acting on the whole text when the field is not being edited */
+static void menu_pick(ut_env *e, ui_rect field, int downs)
+{
+    ut_click_at_btn(e, SDL_BUTTON_RIGHT, ut_cx(field), ut_cy(field), 1);
+    ut_frames(e, 2, s_text, NULL);
+    for (int i = 0; i < downs; i++) key_frame(e, SDLK_DOWN, SDL_KMOD_NONE);
+    key_frame(e, SDLK_RETURN, SDL_KMOD_NONE);
+    ut_frames(e, 2, s_text, NULL);
+}
+
+static void t_text_menu(void)
+{
+    ut_env e;
+    memset(&W, 0, sizeof W);
+    if (!ut_open(&e, 400, 300, 1.0f)) { CHECK(0); ut_close(&e); return; }
+    strcpy(W.hex, "c0ffee");
+    ut_frames(&e, 2, s_text, NULL);
+    menu_pick(&e, W.r[1], 2);                        /* hex: Cut, Copy */
+    CHECK(strcmp(W.hex, "c0ffee") == 0);
+    W.edit = 0;
+    menu_pick(&e, W.r[0], 3);                        /* name: Cut, Copy, Paste */
+    CHECK(strcmp(W.text, "c0ffee") == 0 && (W.edit & UI_EDIT_CHANGED));
+    strcpy(W.text, "#123abc");
+    ut_frames(&e, 2, s_text, NULL);
+    menu_pick(&e, W.r[0], 2);                        /* name: Copy (not focused: all) */
+    W.edit = 0;
+    menu_pick(&e, W.r[1], 3);                        /* hex: Paste */
+    CHECK(strcmp(W.hex, "#123abc") == 0 && (W.edit & (UI_EDIT_CHANGED << 8)));
+    menu_pick(&e, W.r[1], 1);                        /* hex: Cut */
+    CHECK(W.hex[0] == '\0');
+    ut_close(&e);
+}
+
 static void t_angle_point(void)
 {
     ut_env e;
@@ -822,6 +856,7 @@ int main(int argc, char **argv)
     RUN(t_sliders);
     RUN(t_number);
     RUN(t_text_field);
+    RUN(t_text_menu);
     RUN(t_angle_point);
     RUN(t_prop);
     RUN(t_tooltip_redraw);

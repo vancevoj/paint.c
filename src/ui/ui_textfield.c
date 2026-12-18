@@ -85,6 +85,71 @@ static float origin_x(ui_rect inner, int align, float w, bool focused, float scr
     return (float)inner.x;
 }
 
+static void copy_range(ui_ctx *ctx, const char *buf, size_t lo, size_t hi)
+{
+    char tmp[UI_TEXT_BUF];
+    size_t n = hi - lo < sizeof tmp - 1u ? hi - lo : sizeof tmp - 1u;
+    memcpy(tmp, buf + lo, n);
+    tmp[n] = '\0';
+    ui_set_clipboard(ctx, tmp);
+}
+
+/* Right click menu of a field: Cut, Copy, Paste, Select All. It acts on the
+ * selection when the field is being edited with text selected, otherwise on
+ * the whole text, so a read only or unfocused field (hex color) can still be
+ * copied with the mouse. Returns UI_EDIT_CHANGED when the text changed. */
+static uint32_t edit_menu(ui_ctx *ctx, ui_id id, bool right_clicked, bool focused, char *buf,
+                          size_t cap, uint32_t flags)
+{
+    ui_edit *e = &ctx->edit;
+    bool ro = (flags & UI_EDIT_READONLY) != 0;
+    uint32_t res = 0;
+    ui_push_id_int(ctx, (int64_t)id);
+    if (right_clicked) {
+        size_t len = strlen(buf);
+        bool sel = focused && e->id == id && e->anchor != e->cursor;
+        e->menu_id = id;
+        e->menu_lo = sel ? (e->anchor < e->cursor ? e->anchor : e->cursor) : 0;
+        e->menu_hi = sel ? (e->anchor < e->cursor ? e->cursor : e->anchor) : len;
+        ui_popup_open(ctx, "##editmenu", ui_rect_make(0, 0, 0, 0), UI_POPUP_AT);
+        ctx->last_right_clicked = false;     /* handled: no second menu from the caller */
+    }
+    if (e->menu_id == id && ui_popup_begin(ctx, "##editmenu")) {
+        size_t len = strlen(buf);
+        size_t lo = e->menu_lo < len ? e->menu_lo : len, hi = e->menu_hi < len ? e->menu_hi : len;
+        bool own = focused && e->id == id;
+        if (ui_menu_item(ctx, "Cut", NULL, lo < hi && !ro)) {
+            copy_range(ctx, buf, lo, hi);
+            lo = replace(buf, cap, lo, hi, "", 0, flags);
+            if (own) e->cursor = e->anchor = lo;
+            res |= UI_EDIT_CHANGED;
+        }
+        if (ui_menu_item(ctx, "Copy", NULL, lo < hi)) copy_range(ctx, buf, lo, hi);
+        if (ui_menu_item(ctx, "Paste", NULL, !ro)) {
+            char *clip = ui_get_clipboard(ctx);
+            if (clip) {
+                lo = replace(buf, cap, lo, hi, clip, strlen(clip), flags);
+                if (own) e->cursor = e->anchor = lo;
+                free(clip);
+                res |= UI_EDIT_CHANGED;
+            }
+        }
+        ui_menu_separator(ctx);
+        if (ui_menu_item(ctx, "Select All", NULL, len > 0)) {
+            if (own) {
+                e->anchor = 0;
+                e->cursor = strlen(buf);
+            } else {
+                ui_set_focus(ctx, id);       /* focus arriving without a press selects all */
+            }
+        }
+        ui_popup_end(ctx);
+        if (res) ctx->want_frame = true;
+    }
+    ui_pop_id(ctx);
+    return res;
+}
+
 uint32_t ui_edit_field(ui_ctx *ctx, ui_id id, ui_rect r, char *buf, size_t cap, uint32_t flags,
                        const char *placeholder, int align)
 {
@@ -383,6 +448,7 @@ uint32_t ui_edit_field(ui_ctx *ctx, ui_id id, ui_rect r, char *buf, size_t cap, 
         }
     }
     ui_pop_clip(ctx);
+    if (!disabled) res |= edit_menu(ctx, id, in.right_clicked, focused, buf, cap, flags);
     return res;
 }
 
