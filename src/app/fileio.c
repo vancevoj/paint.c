@@ -450,6 +450,9 @@ typedef struct save_flow {
     const pc_codec  *codec;
     void            *params;          /* owned, codec->params_size bytes */
     bool             configured;      /* the options dialog ran (or there are no options) */
+    const pc_codec  *offered;         /* type of the name proposed in the Save As dialog */
+    const pc_codec  *dlg_codec[40];   /* codec of each filter, in the order the dialog got */
+    int              dlg_n;
     app_save_done_fn done;
     void            *ud;
 } save_flow;
@@ -1132,33 +1135,41 @@ static void step_config(app *a, save_flow *f)
 }
 
 /* Resolve the chosen path and type filter into a codec and a path with an
- * extension: a typed extension of a known type decides (the native dialogs
- * on Linux and macOS do not keep the filter and the name in sync), else
- * the selected filter, else the flow's type; its default extension is
- * appended then. */
+ * extension. The native dialogs on Linux and macOS do not keep the filter and
+ * the name in sync, so:
+ *  - a typed extension of a known type decides, unless the name still carries
+ *    the proposed type and another filter was picked: then the filter wins
+ *    and the extension is swapped ("pic.pdn" + PNG filter = "pic.png", #2);
+ *  - without a known extension the selected filter (else the flow's type)
+ *    decides and its default extension is appended. */
 static void save_dialog_cb(app *a, const char *const *paths, int n, int filter, void *ud)
 {
     save_flow *f = (save_flow *)ud;
-    io_filters fs;
-    const pc_codec *c;
+    const pc_codec *c, *fc;
     char path[2048];
     app_doc *d;
     if (!paths || n < 1 || !paths[0] || !*paths[0]) { flow_finish(a, f, false); return; }
     d = doc_by_id(a, f->doc_id);
     if (!d) { flow_finish(a, f, false); return; }
-    io_build_filters(&fs, true);
     app_copy_str(path, sizeof path, paths[0]);
     c = pc_codec_by_ext(pal_path_ext(path));
-    if (!c || !(c->flags & PC_CODEC_SAVE)) {
-        const pc_codec *fc = filter >= 0 && filter < fs.n && fs.codec[filter] ? fs.codec[filter]
-                                                                              : f->codec;
+    if (c && !(c->flags & PC_CODEC_SAVE)) c = NULL;
+    fc = filter >= 0 && filter < f->dlg_n ? f->dlg_codec[filter] : NULL;
+    if (!c || (fc && fc != c && c == f->offered)) {
         char ext[16];
+        size_t pl;
+        if (c) {                                   /* drop the known extension */
+            const char *base = pal_path_basename(path);
+            char *dot = strrchr(path, '.');
+            if (dot && dot > base) *dot = '\0';
+        }
+        if (!fc) fc = f->codec;
         if (!fc) fc = pc_codec_by_id("png");
         if (!fc) { flow_finish(a, f, false); return; }
         default_ext(fc, ext, sizeof ext);
-        if (strlen(path) + strlen(ext) + 2u < sizeof path) {
-            size_t pl = strlen(path);
-            if (pl > 0u && path[pl - 1u] == '.') path[--pl] = '\0';
+        pl = strlen(path);
+        if (pl > 0u && path[pl - 1u] == '.') path[--pl] = '\0';
+        if (pl + strlen(ext) + 2u < sizeof path) {
             strcat(path, ".");
             strcat(path, ext);
         }
@@ -1223,6 +1234,9 @@ static void ask_path(app *a, save_flow *f, app_doc *d)
             fs.codec[0] = tc;
             break;
         }
+    f->offered = c;
+    f->dlg_n = fs.n;
+    memcpy((void *)f->dlg_codec, (const void *)fs.codec, (size_t)fs.n * sizeof fs.codec[0]);
     /* fs.f names point into fs.label, which pal copies before returning;
      * without a window save_dialog_cb runs at once as a cancel, and at exit
      * the open dialog is answered as cancelled (filedlg.c) */
