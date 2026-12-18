@@ -24,6 +24,8 @@ finish-args:
   - --filesystem=xdg-pictures
   # image tab menu > Open Containing Folder (FileManager1.ShowItems)
   - --talk-name=org.freedesktop.FileManager1
+  # the update check at startup (api.github.com, src/app/update.c)
+  - --share=network
 modules:
   - name: paintc
     buildsystem: cmake-ninja

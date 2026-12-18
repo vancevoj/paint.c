@@ -23,6 +23,11 @@ attribution of the Paint.NET 3.36 blend math.
   source code: the [latest release](https://github.com/vancevoj/paint.c/releases/latest).
 * **macOS:** build from source (docs/BUILDING.md).
 
+From 0.1.4 paint.c checks GitHub for a newer release when it starts and
+asks whether to update: the AppImage replaces itself, the Windows installer
+downloads and runs the new setup, the Flatpak opens your software center.
+Set `PAINTC_NO_UPDATE_CHECK=1` to turn the check off.
+
 On Linux, Open and Save As use the desktop's file chooser (xdg-desktop-portal
 or zenity). Without either, paint.c falls back to its own file dialog. Set
 `PAINTC_FILE_DIALOG=builtin` to always use it.
