@@ -11,6 +11,9 @@
  *                   stays open and is still cancelled by Escape
  *   t_over_native   a native Save As dialog still open: quitting is
  *                   refused; after it was answered the quit proceeds
+ *   t_save_type     issue #2: Save As with the proposed name ("x.png") and
+ *                   another type picked in the dialog saves that type with
+ *                   the extension swapped; a typed extension still wins
  *   t_plain         without dialogs and unsaved images the quit ends the
  *                   frame loop at once */
 #include "pc_test.h"
@@ -187,6 +190,85 @@ static void t_over_native(void)
     app_destroy(a);
 }
 
+typedef struct type_fake {
+    pal_paths_fn cb;
+    void        *cb_ud;
+    int          jpeg;              /* filter index of JPEG, or -1 */
+} type_fake;
+static type_fake g_type;
+
+static void type_show(app *a, app_filedlg_kind kind, const pal_filter *f, int nf,
+                      const char *def, pal_paths_fn cb, void *cb_ud)
+{
+    (void)a;
+    (void)kind;
+    (void)def;
+    g_type.cb = cb;
+    g_type.cb_ud = cb_ud;
+    g_type.jpeg = -1;
+    for (int i = 0; i < nf; i++)
+        if (f[i].pattern && strncmp(f[i].pattern, "jpg", 3) == 0) g_type.jpeg = i;
+}
+
+/* Save As answered with name (in the test output folder) and the JPEG
+ * filter; returns true when the save finished. */
+static bool save_as_with_jpeg_filter(app *a, app_doc *d, const char *name)
+{
+    char path[1024];
+    const char *list[1];
+    saved_rec r = { 0, false };
+    memset(&g_type, 0, sizeof g_type);
+    app_save_doc(a, d, true, on_saved, &r);
+    at_frames(a, 1);
+    if (!g_type.cb || g_type.jpeg < 0) return false;
+    at_out_path(path, sizeof path, name);
+    list[0] = path;
+    g_type.cb(g_type.cb_ud, list, 1, g_type.jpeg);
+    at_frames(a, 2);
+    if (app_dialog_active(a)) tap(a, SDLK_RETURN);   /* Save Configuration */
+    for (int i = 0; i < 50 && r.calls == 0; i++) at_frames(a, 1);
+    return r.calls == 1 && r.ok;
+}
+
+static void t_save_type(void)
+{
+    app *a = at_app(1000, 720);
+    app_doc *d;
+    char png[1024], jpg[1024], bmp[1024];
+    CHECK(a != NULL);
+    if (!a) return;
+    a->filedlg_show = type_show;
+    d = add_image(a, 40, 30);
+    CHECK(d != NULL);
+    if (!d) { app_destroy(a); return; }
+    at_out_path(png, sizeof png, "save_type.png");
+    at_out_path(jpg, sizeof jpg, "save_type.jpg");
+    at_out_path(bmp, sizeof bmp, "save_type.bmp");
+    (void)SDL_RemovePath(png);
+    (void)SDL_RemovePath(jpg);
+    (void)SDL_RemovePath(bmp);
+    /* the proposed type (PNG) is still in the name, JPEG picked: JPEG */
+    CHECK(save_as_with_jpeg_filter(a, d, "save_type.png"));
+    CHECK(pal_file_exists(jpg) && !pal_file_exists(png));
+    CHECK(d->codec == pc_codec_by_id("jpeg"));
+    /* a typed extension of another type wins over the filter */
+    d->codec = pc_codec_by_id("png");
+    app_save_doc(a, d, true, on_saved, &(saved_rec){ 0, false });
+    at_frames(a, 1);
+    if (g_type.cb) {
+        const char *list[1] = { bmp };
+        g_type.cb(g_type.cb_ud, list, 1, g_type.jpeg);
+        at_frames(a, 2);
+        if (app_dialog_active(a)) tap(a, SDLK_RETURN);
+        at_frames(a, 10);
+    }
+    CHECK(pal_file_exists(bmp));
+    (void)SDL_RemovePath(png);
+    (void)SDL_RemovePath(jpg);
+    (void)SDL_RemovePath(bmp);
+    app_destroy(a);
+}
+
 static void t_plain(void)
 {
     app *a = at_app(1000, 720);
@@ -209,6 +291,7 @@ int main(int argc, char **argv)
     RUN(t_over_savecfg);
     RUN(t_over_effect);
     RUN(t_over_native);
+    RUN(t_save_type);
     RUN(t_plain);
     at_quit();
     return pc_test_finish();
