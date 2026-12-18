@@ -66,6 +66,9 @@ target_include_directories(pc_app PUBLIC ${PROJECT_SOURCE_DIR}/include ${CMAKE_C
                            PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/gen)
 target_link_libraries(pc_app PUBLIC pc_gfx pc_ui pc_pal pc_codec pc_fx pc_core SDL3::SDL3)
 pc_warnings(pc_app)
+if(WIN32)
+  target_link_libraries(pc_app PRIVATE urlmon wininet shell32)   # update.c
+endif()
 if(NOT MSVC)
   target_link_libraries(pc_app PRIVATE m)
 endif()

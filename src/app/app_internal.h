@@ -376,6 +376,12 @@ void     app_dialogs_free(app *a);
 void     app_filedlg(app *a, app_filedlg_kind kind, const pal_filter *f, int nf,
                      const char *def, app_files_fn cb, void *ud);
 int      app_filedlg_pending(const app *a);
+/* update.c: background release check at startup, then the update question
+ * (interactive runs only; PAINTC_NO_UPDATE_CHECK=1 turns it off).
+ * app_update_after_exit runs after app_destroy and SDL_Quit: restarts an
+ * updated AppImage or starts a downloaded Windows installer. */
+void     app_update_start(app *a);
+void     app_update_after_exit(char **argv);
 /* filebrowser.c: the built-in Open / Save As dialog, used when the system
  * cannot show one (issue #1) or with PAINTC_FILE_DIALOG=builtin. Answers cb
  * exactly once like a native dialog. */

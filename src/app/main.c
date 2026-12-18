@@ -584,6 +584,7 @@ int main(int argc, char **argv)
     if (interactive && !c.headless) {
         (void)pal_single_instance(si_id, 0, NULL, forwarded, a);
         app_wake_poll(a, 200u);        /* forwarded opens arrive while idle */
+        app_update_start(a);           /* asks about a newer release */
     }
     apply_sets(a, &c);
     (void)app_keys_os_menus(a);            /* lane KEYS: macOS menu key equivalents */
@@ -626,5 +627,6 @@ int main(int argc, char **argv)
     pal_quit();
     SDL_Quit();
     free((void *)c.files);
+    if (interactive && rc == 0) app_update_after_exit(argv);
     return rc;
 }
