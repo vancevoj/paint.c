@@ -47,6 +47,22 @@ static bool want_builtin(void)
     return v && (strcmp(v, "builtin") == 0 || strcmp(v, "internal") == 0);
 }
 
+/* Linux: zenity cannot tell which file type was picked in Save As (#2, #4),
+ * so only the portal is used; without one the built-in dialog opens.
+ * PAINTC_FILE_DIALOG=system (or SDL_FILE_DIALOG_DRIVER) keeps SDL's own
+ * choice, zenity included. */
+static void prefer_portal(void)
+{
+#if !defined(_WIN32) && !defined(__APPLE__)
+    static bool done;
+    const char *v = getenv("PAINTC_FILE_DIALOG");
+    if (done) return;
+    done = true;
+    if ((v && strcmp(v, "system") == 0) || getenv("SDL_FILE_DIALOG_DRIVER")) return;
+    SDL_SetHint(SDL_HINT_FILE_DIALOG_DRIVER, "portal");
+#endif
+}
+
 static void copy_request(app_filedlg_ticket *t, app_filedlg_kind kind, const pal_filter *f,
                          int nf, const char *def)
 {
@@ -129,6 +145,7 @@ void app_filedlg(app *a, app_filedlg_kind kind, const pal_filter *f, int nf, con
     copy_request(t, kind, f, nf, def);
     t->next = a->filedlgs;
     a->filedlgs = t;
+    prefer_portal();
     if (!a->filedlg_show && want_builtin())
         app_filebrowser(a, kind, f, nf, def, ticket_done, t);
     else if (a->filedlg_show)
