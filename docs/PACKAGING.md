@@ -88,9 +88,10 @@ and `gtk-update-icon-cache` as usual.
   then a commit and push of that checkout. Its signing key is kept outside
   every repository (`~/.local/share/paintc-flatpak/gnupg` on the owner's
   machine); a new key would make every installed copy reject updates. paint.c
-  is not on Flathub (owner's decision). Runtime org.freedesktop.Platform 26.08, whose SDL3 (3.4),
-  libavif and libjxl are used (`PC_VENDOR_SDL=OFF` accepts SDL
-  3.4); `PC_WERROR=OFF` so a compiler update in the runtime cannot fail the
+  is not on Flathub (owner's decision). Runtime org.freedesktop.Platform 26.08, whose libavif and libjxl
+  are used; SDL is the pinned 3.4.18 with cmake/PcSdlPatch.cmake
+  (`PC_VENDOR_SDL=ON`: Wayland file drops and the portal's
+  chosen Save As type need the patch); `PC_WERROR=OFF` so a compiler update in the runtime cannot fail the
   build. Permissions: Wayland with X11 fallback, DRI, the Pictures folder,
   and org.freedesktop.FileManager1 for Open Containing Folder. Other files
   go through the file chooser portal: its documents are persistent, so

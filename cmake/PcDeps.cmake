@@ -76,7 +76,9 @@ function(pc_dep_sdl3)
     pc_dep_url(_url
       https://github.com/libsdl-org/SDL/releases/download/release-3.4.18/SDL3-3.4.18.tar.gz
       ${_sha})
-    FetchContent_Declare(sdl3 URL ${_url} URL_HASH SHA256=${_sha})
+    # cmake/PcSdlPatch.cmake: Wayland file drops and portal filter fixes
+    FetchContent_Declare(sdl3 URL ${_url} URL_HASH SHA256=${_sha}
+      PATCH_COMMAND ${CMAKE_COMMAND} -P ${PROJECT_SOURCE_DIR}/cmake/PcSdlPatch.cmake)
     FetchContent_MakeAvailable(sdl3)
     # Consumers see SDL's headers as system headers, so our -Wpedantic
     # -Werror (and /W4 /WX) never trip over third-party code.
