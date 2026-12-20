@@ -70,6 +70,10 @@ typedef void (*app_choice_fn)(app *a, int choice, void *ud);
 void  app_choice(app *a, const char *title, const char *text, ui_icon icon, const char *b0,
                  const char *b1, const char *b2, int def, int cancel, uint32_t thumb_doc,
                  app_choice_fn done, void *ud);
+/* The same with n (1 to 4) button labels. */
+void  app_choice_n(app *a, const char *title, const char *text, ui_icon icon,
+                   const char *const *labels, int n, int def, int cancel, uint32_t thumb_doc,
+                   app_choice_fn done, void *ud);
 
 /* ---- fx_prop dialog builder ------------------------------------------------------ */
 /* Value access on a params blob described by props (no fx_effect needed).

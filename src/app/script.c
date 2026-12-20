@@ -279,6 +279,7 @@ static int run_line(app *a, char **tok, int n, int ln, char *err, size_t cap)
     } else if (strcmp(c, "drop") == 0 && n >= 3) {
         app_drop_action act = strcmp(tok[1], "open") == 0     ? APP_DROP_OPEN
                               : strcmp(tok[1], "layers") == 0 ? APP_DROP_LAYERS
+                              : strcmp(tok[1], "paste") == 0  ? APP_DROP_PASTE
                                                               : APP_DROP_ASK;
         const char *path;
         char pbuf[2048];

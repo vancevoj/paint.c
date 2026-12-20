@@ -87,9 +87,10 @@ bool  app_recent_open(app *a, int i);
 
 /* ---- drag and drop (src/app/io/drop.c) ------------------------------------------------ */
 typedef enum app_drop_action {
-    APP_DROP_ASK = 0,          /* the Open / Add Layers / Cancel question */
+    APP_DROP_ASK = 0,          /* the Open / Add Layers / Paste into Layer / Cancel question */
     APP_DROP_OPEN = 1,         /* each file opens as a new image */
-    APP_DROP_LAYERS = 2        /* each file is added as layers of the active image */
+    APP_DROP_LAYERS = 2,       /* each file is added as layers of the active image */
+    APP_DROP_PASTE = 3         /* the first file is pasted into the active layer (Edit > Paste) */
 } app_drop_action;
 
 /* Handle files dropped on the window (paths copied). */

@@ -5,7 +5,9 @@
  * Paint.NET 3.36 (MainForm.OnDragDrop, MIT) asks what to do with dropped
  * files: Open (each file in its own image), Add layers (Import From File
  * into the active image; a new image is created when none is open) or
- * Cancel; folders are ignored. paint.c keeps that question. Adding layers
+ * Cancel; folders are ignored. paint.c keeps that question and, for one file
+ * dropped on an open image, adds Paste into Layer (issue #4): the image is
+ * pasted into the active layer like Edit > Paste, ready to move. Adding layers
  * follows MENUS.md Layers > Import From File: each layer of each file goes
  * above the active layer, named "<file name>:<layer name>" (OBSERVED 4.2),
  * the canvas grows to fit larger images (anchored top left, new area
@@ -14,6 +16,7 @@
  * Thread rules: main thread; the decode job owns its paths and results. */
 #include "io_internal.h"
 #include "pc/pc_geom.h"
+#include "edit/m_paste.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -239,6 +242,57 @@ bool app_import_layers(app *a, app_doc *d, const char *const *paths, int n)
     return true;
 }
 
+/* ---- paste into the active layer ------------------------------------------------------- */
+typedef struct paste_drop {
+    char     *path;
+    pc_doc   *doc;
+    pc_status st;
+} paste_drop;
+
+static void paste_work(void *ud)
+{
+    paste_drop *p = (paste_drop *)ud;
+    pc_image_meta m;
+    p->st = app_load_file(p->path, NULL, &p->doc, &m, NULL, NULL);
+    pc_meta_free(&m);
+}
+
+static void paste_done(app *a, void *ud)
+{
+    paste_drop *p = (paste_drop *)ud;
+    if (p->st != PC_OK || !p->doc) {
+        app_error(a, "Could not open \"%s\": %s.", pal_path_basename(p->path),
+                  pc_status_str(p->st != PC_OK ? p->st : PC_ERR_NOMEM));
+    } else {
+        m_paste_image(a, 0, p->doc);          /* consumes the image */
+        p->doc = NULL;
+        if (a->win) SDL_RaiseWindow(a->win);
+    }
+    pc_doc_destroy(p->doc);
+    free(p->path);
+    free(p);
+}
+
+static void paste_file(app *a, const char *path)
+{
+    paste_drop *p;
+    if (!app_active_doc(a)) {                 /* nothing to paste into: open it */
+        app_open_paths(a, &path, 1);
+        return;
+    }
+    p = (paste_drop *)calloc(1u, sizeof *p);
+    if (!p || !(p->path = app_strdup(path))) {
+        free(p);
+        app_error(a, "Could not open the file: %s.", pc_status_str(PC_ERR_NOMEM));
+        return;
+    }
+    if (!app_task(a, paste_work, paste_done, p)) {
+        free(p->path);
+        free(p);
+        app_error(a, "Could not open the file: %s.", pc_status_str(PC_ERR_NOMEM));
+    }
+}
+
 /* ---- the question --------------------------------------------------------------------------- */
 typedef struct drop_ask {
     char **paths;
@@ -258,6 +312,8 @@ static void ask_done(app *a, int pick, void *ud)
     drop_ask *q = (drop_ask *)ud;
     if (pick == 0) app_drop_files(a, (const char *const *)q->paths, q->n, APP_DROP_OPEN);
     else if (pick == 1) app_drop_files(a, (const char *const *)q->paths, q->n, APP_DROP_LAYERS);
+    else if (pick == 2 && q->n == 1)
+        app_drop_files(a, (const char *const *)q->paths, q->n, APP_DROP_PASTE);
     ask_free(q);
 }
 
@@ -272,6 +328,10 @@ void app_drop_files(app *a, const char *const *paths, int n, app_drop_action act
     if (act == APP_DROP_OPEN) {
         app_open_paths(a, files, k);
         if (a->win) SDL_RaiseWindow(a->win);
+        return;
+    }
+    if (act == APP_DROP_PASTE) {
+        paste_file(a, files[0]);
         return;
     }
     if (act == APP_DROP_LAYERS) {
@@ -290,6 +350,16 @@ void app_drop_files(app *a, const char *const *paths, int n, app_drop_action act
             if (!q->paths[i]) { ask_free(q); return; }
             q->n = i + 1;
         }
+        if (k == 1 && app_active_doc(a)) {
+            static const char *const labels[4] = { "Open", "Add Layers", "Paste into Layer",
+                                                    "Cancel" };
+            snprintf(text, sizeof text, "Open \"%s\" as a new image, add it to the current "
+                     "image as new layers, or paste it into the current layer?",
+                     pal_path_basename(files[0]));
+            app_choice_n(a, "Open or Add Layers", text, UI_ICON_OPEN, labels, 4, 0, 3, 0,
+                         ask_done, q);
+            return;
+        }
         if (k == 1)
             snprintf(text, sizeof text, "Open \"%s\" as a new image, or add it to %s as new "
                      "layers?", pal_path_basename(files[0]),
@@ -301,6 +371,37 @@ void app_drop_files(app *a, const char *const *paths, int n, app_drop_action act
         app_choice(a, "Open or Add Layers", text, UI_ICON_OPEN, "Open", "Add Layers", "Cancel", 0,
                    2, 0, ask_done, q);
     }
+}
+
+static int hexv(char c)
+{
+    return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10
+         : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+}
+
+/* A dropped text line naming an existing file: "file:///a%20b.png" or an
+ * absolute path. */
+static bool text_to_path(const char *t, char *out, size_t cap)
+{
+    size_t k = 0;
+    while (*t == ' ' || *t == '\t') t++;
+    if (strncmp(t, "file://", 7) == 0) {
+        t += 7;
+        if (strncmp(t, "localhost/", 10) == 0) t += 9;
+        if (*t != '/') return false;           /* another host */
+    } else if (*t != '/') {
+        return false;
+    }
+    while (*t && *t != '\r' && *t != '\n' && k + 1u < cap) {
+        if (*t == '%' && hexv(t[1]) >= 0 && hexv(t[2]) >= 0) {
+            out[k++] = (char)(hexv(t[1]) * 16 + hexv(t[2]));
+            t += 3;
+        } else {
+            out[k++] = *t++;
+        }
+    }
+    out[k] = '\0';
+    return k > 1u && pal_file_exists(out);
 }
 
 /* SDL: DROP_BEGIN, DROP_FILE..., DROP_COMPLETE per drop. A file without a
@@ -327,6 +428,21 @@ void app_drop_event(app *a, const SDL_Event *e)
         s->paths[s->n] = app_strdup(e->drop.data);
         if (s->paths[s->n]) s->n++;
         break;
+    case SDL_EVENT_DROP_TEXT: {
+        /* some sources hand files over as text: file:// URIs or paths */
+        char path[2048];
+        if (!e->drop.data || !text_to_path(e->drop.data, path, sizeof path)) break;
+        if (s->n == s->cap) {
+            int nc = s->cap ? s->cap * 2 : 8;
+            char **np = (char **)realloc(s->paths, (size_t)nc * sizeof *np);
+            if (!np) break;
+            s->paths = np;
+            s->cap = nc;
+        }
+        s->paths[s->n] = app_strdup(path);
+        if (s->paths[s->n]) s->n++;
+        break;
+    }
     case SDL_EVENT_DROP_COMPLETE:
         if (s->n > 0)
             app_drop_files(a, (const char *const *)s->paths, s->n,

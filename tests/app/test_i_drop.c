@@ -3,7 +3,8 @@
  * documents handed over by the OS (no window) open directly; Add Layers
  * puts every layer of every file above the active layer, named
  * "<file>:<layer>", grows the canvas to fit and selects the last image;
- * folders are ignored. Headless app, synthetic SDL events. */
+ * folders are ignored; one file on an open image can also be pasted into
+ * the active layer; file URIs dropped as text count as files. Headless app, synthetic SDL events. */
 #include "app_test_util.h"
 #include "app/app_io.h"
 
@@ -127,6 +128,60 @@ static void t_add_layers(void)
     app_destroy(a);
 }
 
+/* Issue #4: one file on an open image also offers Paste into Layer, which
+ * pastes it into the active layer like Edit > Paste (one history step, the
+ * pasted area selected, no new layer or image). */
+static void t_paste_into_layer(void)
+{
+    app *a = at_app(1000, 720);
+    char png[1024], pdn[1024];
+    const char *one[1];
+    app_doc *d;
+    if (!a) { CHECK(false); return; }
+    CHECK(make_files(a, png, pdn, sizeof png));
+    CHECK(script(a, "new 100 80\n") == 0);
+    d = app_active_doc(a);
+    if (!d) { app_destroy(a); return; }
+    one[0] = png;
+    drop(a, 1u, one, 1);                               /* four buttons, Esc cancels */
+    CHECK(app_dialog_depth(a) == 1);
+    CHECK(script(a, "key Esc\n") == 0);
+    CHECK(app_dialog_depth(a) == 0 && d->doc->n_layers == 1u);
+    app_drop_files(a, one, 1, APP_DROP_PASTE);
+    app_tasks_wait(a);
+    at_frames(a, 3);
+    app_tasks_wait(a);
+    at_frames(a, 3);
+    CHECK(app_doc_count(a) == 1 && d->doc->n_layers == 1u);
+    CHECK(d->doc->w == 100u && d->doc->h == 80u);
+    CHECK(d->hist && d->hist->cur && strcmp(d->hist->cur->label, "Paste") == 0);
+    CHECK(px_eq(pc_layer_get_px(d->doc->stack[0], 30, 0), 255, 0, 0, 255));
+    CHECK(pc_sel_is_active(d->doc) && pc_sel_coverage(d->doc, 59, 19) == 255u &&
+          pc_sel_coverage(d->doc, 60, 19) == 0u);
+    app_destroy(a);
+}
+
+/* Issue #4: file:// URIs and paths dropped as text open like files. */
+static void t_text_drop(void)
+{
+    app *a = at_app(1000, 720);
+    char png[1024], pdn[1024], uri[1200];
+    if (!a) { CHECK(false); return; }
+    CHECK(make_files(a, png, pdn, sizeof png));
+    snprintf(uri, sizeof uri, "file://%s", png);
+    drop_event(a, SDL_EVENT_DROP_BEGIN, 1u, NULL);
+    drop_event(a, SDL_EVENT_DROP_TEXT, 1u, uri);
+    drop_event(a, SDL_EVENT_DROP_TEXT, 1u, "just some text");
+    drop_event(a, SDL_EVENT_DROP_COMPLETE, 1u, NULL);
+    at_frames(a, 2);
+    CHECK(app_dialog_depth(a) == 1);                   /* the question for one file */
+    CHECK(script(a, "key Enter\n") == 0);              /* Open */
+    app_tasks_wait(a);
+    at_frames(a, 2);
+    CHECK(app_doc_count(a) == 1);
+    app_destroy(a);
+}
+
 /* No image open: Add Layers creates one first (3.36). */
 static void t_add_layers_new_image(void)
 {
@@ -167,6 +222,8 @@ int main(int argc, char **argv)
     RUN(t_add_layers);
     RUN(t_add_layers_new_image);
     RUN(t_folders_ignored);
+    RUN(t_paste_into_layer);
+    RUN(t_text_drop);
     at_uses_rng();
     at_quit();
     return pc_test_finish();

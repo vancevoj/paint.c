@@ -72,6 +72,7 @@ bool app_io_event(app *a, const SDL_Event *e)
     switch (e->type) {
     case SDL_EVENT_DROP_BEGIN:
     case SDL_EVENT_DROP_FILE:
+    case SDL_EVENT_DROP_TEXT:
     case SDL_EVENT_DROP_COMPLETE:
         app_drop_event(a, e);
         return true;

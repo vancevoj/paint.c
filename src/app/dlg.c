@@ -148,7 +148,7 @@ typedef struct choice_dlg {
     char          title[160];
     char         *text;
     ui_icon       icon;
-    char          labels[3][64];
+    char          labels[4][64];
     int           n, def, cancel;
     uint32_t      thumb_doc;
     app          *a;
@@ -184,7 +184,7 @@ static bool choice_frame(app *a, void *st)
     choice_dlg *c = (choice_dlg *)st;
     ui_ctx *ui = a->ui;
     const ui_palette *p = ui_pal(ui);
-    ui_size cells[5];
+    ui_size cells[6];
     int pick = -2;
     uint32_t r;
     app_doc *d = c->thumb_doc ? find_doc(a, c->thumb_doc) : NULL;
@@ -238,9 +238,9 @@ static bool choice_frame(app *a, void *st)
     return false;
 }
 
-void app_choice(app *a, const char *title, const char *text, ui_icon icon, const char *b0,
-                const char *b1, const char *b2, int def, int cancel, uint32_t thumb_doc,
-                app_choice_fn done, void *ud)
+void app_choice_n(app *a, const char *title, const char *text, ui_icon icon,
+                  const char *const *labels, int n, int def, int cancel, uint32_t thumb_doc,
+                  app_choice_fn done, void *ud)
 {
     static uint32_t seq;
     choice_dlg *c = (choice_dlg *)calloc(1u, sizeof *c);
@@ -248,14 +248,15 @@ void app_choice(app *a, const char *title, const char *text, ui_icon icon, const
         if (done) done(a, -1, ud);
         return;
     }
+    if (n < 1) n = 1;
+    if (n > 4) n = 4;
     snprintf(c->title, sizeof c->title, "%s##choice%u", title ? title : APP_NAME,
              (unsigned)++seq);
     c->text = app_strdup(text ? text : "");
     c->icon = icon;
-    app_copy_str(c->labels[0], sizeof c->labels[0], b0 ? b0 : "OK");
-    app_copy_str(c->labels[1], sizeof c->labels[1], b1);
-    app_copy_str(c->labels[2], sizeof c->labels[2], b2);
-    c->n = b2 ? 3 : (b1 ? 2 : 1);
+    for (int i = 0; i < n; i++)
+        app_copy_str(c->labels[i], sizeof c->labels[i], labels && labels[i] ? labels[i] : "OK");
+    c->n = n;
     c->def = def;
     c->cancel = cancel;
     c->thumb_doc = thumb_doc;
@@ -267,4 +268,16 @@ void app_choice(app *a, const char *title, const char *text, ui_icon icon, const
         return;
     }
     (void)app_dialog_push(a, choice_frame, c, choice_free);   /* on failure: -1 */
+}
+
+void app_choice(app *a, const char *title, const char *text, ui_icon icon, const char *b0,
+                const char *b1, const char *b2, int def, int cancel, uint32_t thumb_doc,
+                app_choice_fn done, void *ud)
+{
+    const char *labels[3];
+    labels[0] = b0 ? b0 : "OK";
+    labels[1] = b1;
+    labels[2] = b2;
+    app_choice_n(a, title, text, icon, labels, b2 ? 3 : (b1 ? 2 : 1), def, cancel, thumb_doc,
+                 done, ud);
 }
