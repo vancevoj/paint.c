@@ -85,6 +85,11 @@
     <control>tablet</control>
   </supports>
   <releases>
+    <release version="0.1.5" date="2026-12-20">
+      <description>
+        <p>Files dragged from file managers on Wayland arrive again, dropping one image on an open image can paste it into the current layer, and Save As with the system file dialog keeps the chosen file type.</p>
+      </description>
+    </release>
     <release version="0.1.4" date="2026-12-18">
       <description>
         <p>paint.c now checks for a newer release at startup and offers to update itself. Open and Save As fall back to a built-in dialog when the desktop has no file chooser, picking a file type in Save As changes the file name's extension, and text fields have a right click menu with Cut, Copy, Paste and Select All.</p>
