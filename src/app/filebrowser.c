@@ -7,6 +7,11 @@
  * instead. It answers through the same pal_paths_fn as a native dialog:
  * exactly once, with the chosen path and filter or as cancelled.
  *
+ * Navigation (issue #5): a Places column (home, the user folders that
+ * exist, file manager bookmarks, the file system root and every mounted
+ * drive; drive letters on Windows), a ".." row, Back and Up buttons,
+ * Backspace / Alt+Up for the parent folder and a Show hidden files switch.
+ *
  * Thread rules: main thread. */
 #include "app_internal.h"
 
@@ -14,7 +19,22 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define FB_PATH 2048
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
+#define FB_PATH   2048
+#define FB_PLACES 48
+#define FB_BACK   32
+
+typedef struct fb_place {
+    char label[96];
+    char path[FB_PATH];
+    bool drive;                    /* a mounted drive or drive letter */
+} fb_place;
 
 typedef struct fb_entry {
     char *name;
@@ -38,6 +58,12 @@ typedef struct file_browser {
     char             confirm_path[FB_PATH];
     bool             answered;
     bool             focus_set;    /* the name field got the first focus */
+    bool             show_hidden;
+    bool             at_root;      /* no ".." row */
+    fb_place        *places;
+    int32_t          nplaces, place_sel;
+    char             back[FB_BACK][FB_PATH];
+    int              nback;
     pal_paths_fn     cb;
     void            *ud;
 } file_browser;
@@ -71,6 +97,7 @@ static void fb_free(void *p)
     if (!b) return;
     fb_answer(b, NULL);                 /* closed without an answer: cancelled */
     fb_clear(b);
+    free(b->places);
     free(b->f);
     free((void *)b->labels);
     free(b);
@@ -130,10 +157,18 @@ static void fb_expand_home(char *out, size_t cap, const char *in)
         app_copy_str(out, cap, in);
 }
 
+static void fb_select_place(file_browser *b);
+
+static bool fb_is_root(const char *d)
+{
+    return (d[0] == '/' && d[1] == '\0') ||
+           (d[0] && d[1] == ':' && (d[2] == '\0' || ((d[2] == '\\' || d[2] == '/') && d[3] == '\0')));
+}
+
 static bool fb_load(file_browser *b, const char *dir)
 {
     char **names = NULL, full[FB_PATH], d[FB_PATH];
-    int n;
+    int n, k;
     fb_expand_home(d, sizeof d, dir);
     fb_trim(d);
     if (!*d || !pal_is_dir(d)) {
@@ -145,11 +180,20 @@ static bool fb_load(file_browser *b, const char *dir)
     b->error[0] = '\0';
     app_copy_str(b->dir, sizeof b->dir, d);
     app_copy_str(b->dir_edit, sizeof b->dir_edit, d);
+    b->at_root = fb_is_root(d);
     n = pal_list_dir(d, NULL, &names);
-    if (n > 0) b->e = (fb_entry *)calloc((size_t)n, sizeof *b->e);
+    b->e = (fb_entry *)calloc((size_t)(n > 0 ? n : 0) + 1u, sizeof *b->e);
+    if (b->e && !b->at_root) {                       /* the parent folder */
+        b->e[0].name = app_strdup("..");
+        b->e[0].dir = true;
+        if (b->e[0].name) b->n = 1;
+    }
+    k = b->n;
     for (int i = 0; i < n && b->e; i++) {
         bool isdir;
-        if (names[i][0] == '.') continue;            /* hidden */
+        if (names[i][0] == '.' && (!b->show_hidden || strcmp(names[i], ".") == 0 ||
+                                   strcmp(names[i], "..") == 0))
+            continue;
         pal_path_join(full, sizeof full, d, names[i]);
         isdir = pal_is_dir(full);
         if (!isdir && b->filter >= 0 && b->filter < b->nf && !fb_match(b->f[b->filter].pattern, names[i]))
@@ -160,16 +204,233 @@ static bool fb_load(file_browser *b, const char *dir)
         b->n++;
     }
     pal_free_names(names, n);
-    if (b->n > 1) qsort(b->e, (size_t)b->n, sizeof *b->e, cmp_entry);
+    if (b->n - k > 1) qsort(b->e + k, (size_t)(b->n - k), sizeof *b->e, cmp_entry);
+    fb_select_place(b);
     ui_request_frame(b->a->ui);
     return true;
+}
+
+/* Navigate, remembering where we came from for Back. */
+static void fb_go(file_browser *b, const char *dir)
+{
+    char prev[FB_PATH];
+    app_copy_str(prev, sizeof prev, b->dir);
+    if (!fb_load(b, dir) || strcmp(prev, b->dir) == 0 || !prev[0]) return;
+    if (b->nback == FB_BACK) {
+        memmove(b->back[0], b->back[1], (size_t)(FB_BACK - 1) * sizeof b->back[0]);
+        b->nback--;
+    }
+    app_copy_str(b->back[b->nback++], sizeof b->back[0], prev);
+}
+
+static void fb_back(file_browser *b)
+{
+    while (b->nback > 0) {
+        char d[FB_PATH];
+        app_copy_str(d, sizeof d, b->back[--b->nback]);
+        if (fb_load(b, d)) return;
+    }
+}
+
+/* ---- places --------------------------------------------------------------------------- */
+static void place_add(file_browser *b, const char *label, const char *path, bool drive)
+{
+    char p[FB_PATH];
+    if (!path || !*path || b->nplaces >= FB_PLACES) return;
+    app_copy_str(p, sizeof p, path);
+    fb_trim(p);
+    if (!pal_is_dir(p)) return;
+    for (int32_t i = 0; i < b->nplaces; i++)
+        if (strcmp(b->places[i].path, p) == 0) return;
+    app_copy_str(b->places[b->nplaces].label, sizeof b->places[0].label,
+                 label && *label ? label : pal_path_basename(p));
+    app_copy_str(b->places[b->nplaces].path, sizeof b->places[0].path, p);
+    b->places[b->nplaces].drive = drive;
+    b->nplaces++;
+}
+
+#ifndef _WIN32
+/* "$HOME/Pictures" style values of ~/.config/user-dirs.dirs */
+static bool xdg_user_dir(const char *key, char *out, size_t cap)
+{
+    const char *home = getenv("HOME"), *cfg = getenv("XDG_CONFIG_HOME");
+    char path[FB_PATH], line[FB_PATH];
+    FILE *f;
+    bool ok = false;
+    if (!home) return false;
+    if (cfg && *cfg) snprintf(path, sizeof path, "%s/user-dirs.dirs", cfg);
+    else snprintf(path, sizeof path, "%s/.config/user-dirs.dirs", home);
+    f = fopen(path, "r");
+    if (!f) return false;
+    while (!ok && fgets(line, sizeof line, f)) {
+        size_t kl = strlen(key);
+        char *v, *e;
+        if (strncmp(line, key, kl) != 0 || line[kl] != '=') continue;
+        v = line + kl + 1;
+        if (*v == '"') v++;
+        e = strchr(v, '"');
+        if (e) *e = '\0';
+        else v[strcspn(v, "\r\n")] = '\0';
+        if (strncmp(v, "$HOME", 5) == 0) snprintf(out, cap, "%s%s", home, v + 5);
+        else app_copy_str(out, cap, v);
+        ok = strcmp(out, home) != 0 && *out;   /* a folder set to $HOME means "none" */
+    }
+    fclose(f);
+    return ok;
+}
+
+/* "a\040b" (mount table escapes) to "a b" */
+static void unescape_mount(char *s)
+{
+    char *o = s;
+    for (char *p = s; *p; p++) {
+        if (p[0] == '\\' && p[1] >= '0' && p[1] <= '7' && p[2] >= '0' && p[2] <= '7' &&
+            p[3] >= '0' && p[3] <= '7') {
+            *o++ = (char)((p[1] - '0') * 64 + (p[2] - '0') * 8 + (p[3] - '0'));
+            p += 3;
+        } else {
+            *o++ = *p;
+        }
+    }
+    *o = '\0';
+}
+
+static int hexval(char c)
+{
+    return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10
+         : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+}
+
+/* file manager bookmarks: ~/.config/gtk-3.0/bookmarks, "file:///path Label" */
+static void add_bookmarks(file_browser *b)
+{
+    const char *home = getenv("HOME"), *cfg = getenv("XDG_CONFIG_HOME");
+    char path[FB_PATH], line[FB_PATH];
+    FILE *f;
+    if (!home) return;
+    if (cfg && *cfg) snprintf(path, sizeof path, "%s/gtk-3.0/bookmarks", cfg);
+    else snprintf(path, sizeof path, "%s/.config/gtk-3.0/bookmarks", home);
+    f = fopen(path, "r");
+    if (!f) return;
+    while (fgets(line, sizeof line, f)) {
+        char dir[FB_PATH], *label;
+        size_t k = 0;
+        const char *u = line;
+        line[strcspn(line, "\r\n")] = '\0';
+        if (strncmp(u, "file://", 7) != 0) continue;
+        u += 7;
+        label = strchr(line + 7, ' ');
+        if (label) *label++ = '\0';
+        while (*u && k + 1u < sizeof dir) {
+            if (*u == '%' && hexval(u[1]) >= 0 && hexval(u[2]) >= 0) {
+                dir[k++] = (char)(hexval(u[1]) * 16 + hexval(u[2]));
+                u += 3;
+            } else {
+                dir[k++] = *u++;
+            }
+        }
+        dir[k] = '\0';
+        place_add(b, label, dir, false);
+    }
+    fclose(f);
+}
+
+/* mounted drives: removable media, /mnt, and other disk partitions */
+static void add_mounts(file_browser *b)
+{
+    const char *home = getenv("HOME");
+    const char *tab = getenv("PAINTC_TEST_MOUNTS");   /* tests: another mount table */
+    FILE *f = fopen(tab && *tab ? tab : "/proc/self/mounts", "r");
+    char line[FB_PATH];
+    if (!f) return;
+    while (fgets(line, sizeof line, f)) {
+        char dev[512], mnt[FB_PATH], type[64];
+        bool user_media;
+        if (sscanf(line, "%511s %2047s %63s", dev, mnt, type) != 3) continue;
+        unescape_mount(mnt);
+        user_media = strncmp(mnt, "/media/", 7) == 0 || strncmp(mnt, "/run/media/", 11) == 0 ||
+                     strncmp(mnt, "/mnt/", 5) == 0 || strcmp(mnt, "/mnt") == 0;
+        if (!user_media) {
+            /* other real disk partitions, not the system's own mounts */
+            if (strncmp(dev, "/dev/", 5) != 0 || strncmp(dev, "/dev/loop", 9) == 0) continue;
+            if (strcmp(mnt, "/") == 0 || strncmp(mnt, "/boot", 5) == 0 ||
+                strcmp(mnt, "/efi") == 0 || strncmp(mnt, "/snap/", 6) == 0 ||
+                strncmp(mnt, "/var/", 5) == 0 || strcmp(mnt, "/var") == 0 ||
+                strncmp(mnt, "/usr", 4) == 0 || strncmp(mnt, "/opt", 4) == 0 ||
+                strcmp(type, "squashfs") == 0 ||
+                strcmp(type, "swap") == 0)
+                continue;
+            if (home && strncmp(home, mnt, strlen(mnt)) == 0) continue;   /* holds home */
+        }
+        place_add(b, pal_path_basename(mnt), mnt, true);
+    }
+    fclose(f);
+}
+#endif
+
+static void fb_places(file_browser *b)
+{
+    b->places = (fb_place *)calloc(FB_PLACES, sizeof *b->places);
+    if (!b->places) return;
+#ifdef _WIN32
+    {
+        const char *home = getenv("USERPROFILE");
+        static const char *const sub[] = { "Desktop", "Documents", "Downloads", "Pictures" };
+        DWORD drives = GetLogicalDrives();
+        place_add(b, "Home", home, false);
+        for (int i = 0; home && i < 4; i++) {
+            char p[FB_PATH];
+            snprintf(p, sizeof p, "%s\\%s", home, sub[i]);
+            place_add(b, sub[i], p, false);
+        }
+        for (int i = 0; i < 26; i++)
+            if (drives & (1u << i)) {
+                char root[4] = { (char)('A' + i), ':', '\\', '\0' }, label[16];
+                snprintf(label, sizeof label, "Drive %c:", 'A' + i);
+                place_add(b, label, root, true);
+            }
+    }
+#else
+    {
+        static const char *const keys[] = { "XDG_DESKTOP_DIR", "XDG_DOCUMENTS_DIR",
+                                            "XDG_DOWNLOAD_DIR", "XDG_PICTURES_DIR" };
+        static const char *const names[] = { "Desktop", "Documents", "Downloads", "Pictures" };
+        const char *home = getenv("HOME");
+        place_add(b, "Home", home, false);
+        for (int i = 0; i < 4; i++) {
+            char p[FB_PATH];
+            if (xdg_user_dir(keys[i], p, sizeof p)) place_add(b, NULL, p, false);
+            else if (home) {
+                snprintf(p, sizeof p, "%s/%s", home, names[i]);
+                place_add(b, names[i], p, false);
+            }
+        }
+        add_bookmarks(b);
+        place_add(b, "File System", "/", true);
+        add_mounts(b);
+    }
+#endif
+}
+
+/* highlight the place that is the current folder (clicking a highlighted
+ * place does nothing, so only an exact match is highlighted) */
+static void fb_select_place(file_browser *b)
+{
+    b->place_sel = -1;
+    for (int32_t i = 0; i < b->nplaces; i++)
+        if (strcmp(b->dir, b->places[i].path) == 0) {
+            b->place_sel = i;
+            break;
+        }
 }
 
 static void fb_up(file_browser *b)
 {
     char parent[FB_PATH];
+    if (b->at_root) return;
     pal_path_dirname(parent, sizeof parent, b->dir);
-    if (*parent && strcmp(parent, b->dir) != 0) (void)fb_load(b, parent);
+    if (!*parent) app_copy_str(parent, sizeof parent, "/");
+    if (strcmp(parent, b->dir) != 0) fb_go(b, parent);
 }
 
 /* Swap the name's extension to the filter's first one (Save As). */
@@ -248,17 +509,30 @@ static void fb_row(ui_ctx *ui, void *ud, int32_t i, ui_rect row, uint32_t state)
                      UI_ALIGN_LEFT, UI_TEXT_ELLIPSIS, p->text, e->name, strlen(e->name));
 }
 
+static void fb_place_row(ui_ctx *ui, void *ud, int32_t i, ui_rect row, uint32_t state)
+{
+    file_browser *b = (file_browser *)ud;
+    const ui_palette *p = ui_pal(ui);
+    int32_t ic = ui_px(ui, 16.0f), pad = ui_px(ui, 6.0f);
+    const fb_place *pl = &b->places[i];
+    (void)state;
+    ui_draw_icon(ui, pl->drive ? UI_ICON_SAVE : UI_ICON_OPEN,
+                 ui_rect_make(row.x + pad, row.y + (row.h - ic) / 2, ic, ic), ic, p->text,
+                 p->accent);
+    ui_draw_text_box(ui, ui_font_regular(ui), ui_font_px(ui),
+                     ui_rect_make(row.x + pad * 2 + ic, row.y, row.w - pad * 3 - ic, row.h),
+                     UI_ALIGN_LEFT, UI_TEXT_ELLIPSIS, p->text, pl->label, strlen(pl->label));
+}
+
 static bool fb_frame(app *a, void *st)
 {
     file_browser *b = (file_browser *)st;
     ui_ctx *ui = a->ui;
     ui_size cells[6];
     ui_list_result lr;
-    ui_rect lrect;
+    ui_rect lrect, prect;
     uint32_t r;
     bool ok = false, cancel = false;
-    const char *places[3];
-    const char *place_names[3] = { "Home", "Pictures", "Documents" };
 
     if (b->confirm >= 2) {
         bool yes = b->confirm == 2;
@@ -269,52 +543,67 @@ static bool fb_frame(app *a, void *st)
         }
     }
 
-    ui_dialog_begin(ui, b->title, 640.0f, 0.0f);
+    ui_dialog_begin(ui, b->title, 820.0f, 0.0f);
 
-    /* folder row: up, path */
-    cells[0] = ui_size_auto();
-    cells[1] = ui_size_fr(1.0f);
-    ui_layout_row(ui, 0.0f, 2, cells);
-    if (ui_icon_button(ui, "##fb_up", UI_ICON_LAYER_UP, "Up one folder")) fb_up(b);
-    if (ui_text_field(ui, "##fb_dir", b->dir_edit, sizeof b->dir_edit, 0u) & UI_EDIT_SUBMIT)
-        (void)fb_load(b, b->dir_edit);
-    ui_layout_column(ui);
+    /* Backspace (outside text fields) and Alt+Up: the parent folder */
+    if (a->dlg_top && !ui_text_input_active(ui) &&
+        (ui_key_take(ui, SDLK_BACKSPACE, 0) || ui_key_take(ui, SDLK_UP, UI_MOD_ALT)))
+        fb_up(b);
+    if (a->dlg_top && ui_key_take(ui, SDLK_LEFT, UI_MOD_ALT)) fb_back(b);
 
-    /* places */
-    places[0] = getenv("HOME");
-    places[1] = pal_dir(PAL_DIR_PICTURES);
-    places[2] = pal_dir(PAL_DIR_DOCUMENTS);
+    /* toolbar: Back, Up, folder path */
     cells[0] = ui_size_auto();
     cells[1] = ui_size_auto();
-    cells[2] = ui_size_auto();
-    cells[3] = ui_size_fr(1.0f);
-    ui_layout_row(ui, 0.0f, 4, cells);
-    for (int i = 0; i < 3; i++) {
-        char lbl[48];
-        snprintf(lbl, sizeof lbl, "%s##fb_place%d", place_names[i], i);
-        if (ui_button_ex(ui, lbl, UI_ICON_NONE, UI_BUTTON_FLAT) && places[i] && *places[i])
-            (void)fb_load(b, places[i]);
-    }
-    (void)ui_layout_next(ui, 0, 0);
+    cells[2] = ui_size_fr(1.0f);
+    ui_layout_row(ui, 0.0f, 3, cells);
+    if (ui_button_ex(ui, "Back##fb_back", UI_ICON_UNDO, b->nback > 0 ? 0u : UI_DISABLED))
+        fb_back(b);
+    if (ui_button_ex(ui, "Up##fb_up", UI_ICON_LAYER_UP, b->at_root ? UI_DISABLED : 0u)) fb_up(b);
+    if (ui_text_field(ui, "##fb_dir", b->dir_edit, sizeof b->dir_edit, 0u) & UI_EDIT_SUBMIT)
+        fb_go(b, b->dir_edit);
     ui_layout_column(ui);
 
-    /* listing */
-    lrect = ui_layout_next(ui, 0, ui_px(ui, 320.0f));
+    /* body: places on the left, the folder's contents on the right */
+    cells[0] = ui_size_px(190.0f);
+    cells[1] = ui_size_fr(1.0f);
+    ui_layout_row(ui, 360.0f, 2, cells);
+    prect = ui_layout_next(ui, 0, ui_px(ui, 360.0f));
+    lrect = ui_layout_next(ui, 0, ui_px(ui, 360.0f));
+    ui_layout_column(ui);
+    {
+        int32_t psel = b->place_sel;
+        ui_list_result pr = ui_list(ui, "##fb_places", prect, b->nplaces, 26.0f, &psel, 0u,
+                                    fb_place_row, b);
+        if ((pr.changed || pr.activated) && psel >= 0 && psel < b->nplaces) {
+            char d[FB_PATH];
+            app_copy_str(d, sizeof d, b->places[psel].path);
+            fb_go(b, d);
+        }
+    }
     lr = ui_list(ui, "##fb_list", lrect, b->n, 24.0f, &b->sel, 0u, fb_row, b);
     if (lr.changed && b->sel >= 0 && b->sel < b->n && !b->e[b->sel].dir)
         app_copy_str(b->name, sizeof b->name, b->e[b->sel].name);
     if (lr.activated && b->sel >= 0 && b->sel < b->n) {
         char path[FB_PATH];
-        if (b->e[b->sel].dir) {
+        if (strcmp(b->e[b->sel].name, "..") == 0) {
+            fb_up(b);
+        } else if (b->e[b->sel].dir) {
             pal_path_join(path, sizeof path, b->dir, b->e[b->sel].name);
-            (void)fb_load(b, path);
+            fb_go(b, path);
         } else {
             app_copy_str(b->name, sizeof b->name, b->e[b->sel].name);
             ok = true;
         }
     }
 
+    cells[0] = ui_size_px(190.0f);
+    cells[1] = ui_size_fr(1.0f);
+    ui_layout_row(ui, 0.0f, 2, cells);
+    if (ui_checkbox(ui, "Show hidden files##fb_hidden", &b->show_hidden)) (void)fb_load(b, b->dir);
     if (b->error[0]) ui_label_ex(ui, b->error, UI_LABEL_DIM);
+    else (void)ui_layout_next(ui, 0, 0);
+    ui_layout_column(ui);
+
 
     /* name row */
     cells[0] = ui_size_px(112.0f);
@@ -354,8 +643,12 @@ static bool fb_frame(app *a, void *st)
     if (!ok && app_dialog_take_enter(a)) {
         if (b->sel >= 0 && b->sel < b->n && b->e[b->sel].dir && !b->name[0]) {
             char path[FB_PATH];
-            pal_path_join(path, sizeof path, b->dir, b->e[b->sel].name);
-            (void)fb_load(b, path);
+            if (strcmp(b->e[b->sel].name, "..") == 0) {
+                fb_up(b);
+            } else {
+                pal_path_join(path, sizeof path, b->dir, b->e[b->sel].name);
+                fb_go(b, path);
+            }
         } else {
             ok = true;
         }
@@ -415,6 +708,7 @@ void app_filebrowser(app *a, app_filedlg_kind kind, const pal_filter *f, int nf,
             b->filter = -1;
         }
     }
+    fb_places(b);
     /* def: the folder (Open) or the proposed path (Save As) */
     start[0] = '\0';
     if (def && *def) {
