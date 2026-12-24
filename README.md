@@ -25,7 +25,7 @@ attribution of the Paint.NET 3.36 blend math.
 
 From 0.1.4 paint.c checks GitHub for a newer release when it starts and
 asks whether to update: the AppImage replaces itself, the Windows installer
-downloads and runs the new setup, the Flatpak opens your software center.
+downloads and runs the new setup, the Flatpak updates itself through the Flatpak portal.
 Set `PAINTC_NO_UPDATE_CHECK=1` to turn the check off.
 
 On Linux, Open and Save As use the desktop's file chooser (xdg-desktop-portal).

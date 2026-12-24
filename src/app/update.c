@@ -11,8 +11,9 @@
  *   Windows installer          downloads the new setup.exe and starts it
  *   (uninstall.exe next to     once paint.c has closed;
  *   paintc.exe)
- *   Flatpak ($FLATPAK_ID)      opens the software center on paint.c (the
- *                              Flatpak repository delivers the update);
+ *   Flatpak ($FLATPAK_ID)      updates itself through the Flatpak portal
+ *                              (update_flatpak.c) and restarts into the
+ *                              new version with flatpak-spawn;
  *   anything else              opens the release page.
  * PAINTC_NO_UPDATE_CHECK=1 turns the check off.
  *
@@ -24,6 +25,7 @@
  * global that is never freed, so a worker that is still running at exit
  * (detached) never touches freed memory. */
 #include "app_internal.h"
+#include "update_internal.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -71,6 +73,8 @@ typedef struct up_state {
     /* download */
     char          part[2100], target[2048];
     bool          dl_ok;
+    int           fp_result;          /* UP_FP_*, Flatpak updates */
+    pc_atomic_u32 fp_progress;        /* 0 to 100 */
     char          dl_error[256];
     /* main thread */
     bool          prompted;
@@ -81,6 +85,7 @@ static up_state g_up;
 static bool     g_quit_pending;       /* quit once the question has closed */
 static char     g_after_exit[2048];   /* AppImage to restart, or installer to run */
 static bool     g_after_is_installer;
+static bool     g_after_flatpak;      /* restart the updated Flatpak */
 
 /* ---- SHA-256 (FIPS 180-4) ------------------------------------------------------- */
 typedef struct sha256_ctx {
@@ -391,6 +396,16 @@ static int SDLCALL download_thread(void *ud)
     return 0;
 }
 
+static int SDLCALL flatpak_thread(void *ud)
+{
+    (void)ud;
+    g_up.fp_result = up_flatpak_update(&g_up.fp_progress, &g_up.cancel, g_up.dl_error,
+                                       sizeof g_up.dl_error);
+    g_up.dl_ok = g_up.fp_result == UP_FP_UPDATED;
+    pc_atomic_store(&g_up.phase, UP_DOWNLOADED);
+    return 0;
+}
+
 /* ---- main thread ------------------------------------------------------------------- */
 static void open_release_page(app *a)
 {
@@ -442,6 +457,33 @@ static void start_download(app *a)
     app_request_frame(a);
 }
 
+static void flatpak_manual(app *a, const char *why)
+{
+    char text[700];
+    snprintf(text, sizeof text,
+             "%.400s%sUpdate paint.c from your software center, or in a terminal:\n"
+             "flatpak update io.github.vancevoj.paintc",
+             why && *why ? why : "", why && *why ? "\n\n" : "");
+    app_message(a, "Update", text, UI_ICON_INFO, UI_DLG_OK, UI_DLG_OK, NULL, NULL);
+}
+
+static void start_flatpak_update(app *a)
+{
+    g_up.dl_error[0] = '\0';
+    g_up.dl_ok = false;
+    pc_atomic_store(&g_up.fp_progress, 0u);
+    pc_atomic_store(&g_up.cancel, 0u);
+    pc_atomic_store(&g_up.phase, UP_DOWNLOADING);
+    g_up.th = SDL_CreateThread(flatpak_thread, "paintc-update", NULL);
+    if (!g_up.th) {
+        pc_atomic_store(&g_up.phase, UP_IDLE);
+        flatpak_manual(a, NULL);
+        return;
+    }
+    g_up.progress_open = true;
+    app_request_frame(a);
+}
+
 static long long file_size(const char *path)
 {
     SDL_PathInfo info;
@@ -456,12 +498,16 @@ static bool progress_frame(app *a, void *st)
     uint32_t r;
     (void)st;
     if (!g_up.progress_open) return false;
-    if (g_up.size > 0) {
+    if (g_up.kind == UP_FLATPAK) {
+        f = (float)pc_atomic_load(&g_up.fp_progress) / 100.0f;
+    } else if (g_up.size > 0) {
         f = (float)((double)file_size(g_up.part) / (double)g_up.size);
         if (f > 1.0f) f = 1.0f;
     }
     ui_dialog_begin(ui, "Updating paint.c##update_progress", 420.0f, 0.0f);
-    snprintf(text, sizeof text, "Downloading paint.c %s...", g_up.version);
+    snprintf(text, sizeof text, g_up.kind == UP_FLATPAK ? "Installing paint.c %s..."
+                                                        : "Downloading paint.c %s...",
+             g_up.version);
     ui_label(ui, text);
     ui_layout_space(ui, 6.0f);
     ui_progress(ui, f);
@@ -479,7 +525,12 @@ static void restart_done(app *a, int choice, void *ud)
 {
     (void)ud;
     if (choice != 0) return;
-    app_copy_str(g_after_exit, sizeof g_after_exit, g_up.target);
+    if (g_up.kind == UP_FLATPAK) {
+        g_after_flatpak = true;
+        app_copy_str(g_after_exit, sizeof g_after_exit, "flatpak");
+    } else {
+        app_copy_str(g_after_exit, sizeof g_after_exit, g_up.target);
+    }
     g_after_is_installer = false;
     g_quit_pending = true;            /* the question is still open: quit next frame */
     app_request_frame(a);
@@ -498,7 +549,30 @@ static void finish_download(app *a)
 {
     char text[600];
     if (pc_atomic_load(&g_up.cancel)) {
-        (void)SDL_RemovePath(g_up.part);
+        if (g_up.kind != UP_FLATPAK) (void)SDL_RemovePath(g_up.part);
+        return;
+    }
+    if (g_up.kind == UP_FLATPAK) {
+        switch (g_up.fp_result) {
+        case UP_FP_UPDATED:
+            snprintf(text, sizeof text,
+                     "paint.c %s is installed. It starts the next time you open paint.c.\n\n"
+                     "Restart now?", g_up.version);
+            app_choice(a, "Update installed", text, UI_ICON_INFO, "Restart now", "Later", NULL,
+                       0, 1, 0u, restart_done, NULL);
+            break;
+        case UP_FP_NOTHING:
+            app_message(a, "Update",
+                        "The update is not in the paint.c Flatpak repository yet. Try again "
+                        "in a few minutes.",
+                        UI_ICON_INFO, UI_DLG_OK, UI_DLG_OK, NULL, NULL);
+            break;
+        default:
+            snprintf(text, sizeof text, "The update could not be installed (%s).",
+                     g_up.dl_error[0] ? g_up.dl_error : "unknown error");
+            flatpak_manual(a, text);
+            break;
+        }
         return;
     }
     if (!g_up.dl_ok) {
@@ -544,11 +618,7 @@ static void prompt_done(app *a, int choice, void *ud)
     if (choice != 0) return;
     switch (g_up.kind) {
     case UP_FLATPAK:
-        if (!pal_open_url("appstream://io.github.vancevoj.paintc"))
-            app_message(a, "Update",
-                        "Update paint.c from your software center, or in a terminal:\n"
-                        "flatpak update io.github.vancevoj.paintc",
-                        UI_ICON_INFO, UI_DLG_OK, UI_DLG_OK, NULL, NULL);
+        start_flatpak_update(a);
         break;
     case UP_APPIMAGE:
     case UP_WIN_SETUP:
@@ -594,7 +664,7 @@ static void update_frame(app *a, app_doc *d, void *ud)
         }
         if (!g_up.prompted) {
             char text[400];
-            const char *act = g_up.kind == UP_FLATPAK   ? "Open the software center to update?"
+            const char *act = g_up.kind == UP_FLATPAK   ? "Install it now?"
                               : (g_up.kind == UP_PAGE_ONLY || !g_up.url[0])
                                   ? "Open the download page?"
                                   : "Download and install it now?";
@@ -699,6 +769,17 @@ void app_update_after_exit(char **argv)
             (void)ShellExecuteW(NULL, L"open", w, NULL, NULL, SW_SHOWNORMAL);
     }
 #else
+    if (g_after_flatpak) {
+        /* a new sandbox of the updated version, through the Flatpak portal */
+        char *args[4];
+        args[0] = (char *)"flatpak-spawn";
+        args[1] = (char *)"--latest-version";
+        args[2] = (char *)"paintc";
+        args[3] = NULL;
+        (void)argv;
+        execvp(args[0], args);
+        return;
+    }
     if (!g_after_is_installer) {
         char *args[2];
         args[0] = g_after_exit;
