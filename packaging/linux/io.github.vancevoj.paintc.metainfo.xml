@@ -85,6 +85,11 @@
     <control>tablet</control>
   </supports>
   <releases>
+    <release version="0.1.6" date="2026-12-23">
+      <description>
+        <p>The built-in Open and Save As dialog can browse the whole system: a Places list with the home folder, existing user folders, bookmarks, the file system root and mounted drives, a parent folder row, Back and Up buttons and a Show hidden files option.</p>
+      </description>
+    </release>
     <release version="0.1.5" date="2026-12-20">
       <description>
         <p>Files dragged from file managers on Wayland arrive again, dropping one image on an open image can paste it into the current layer, and Save As with the system file dialog keeps the chosen file type.</p>
