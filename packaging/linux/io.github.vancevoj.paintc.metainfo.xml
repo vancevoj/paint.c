@@ -85,6 +85,11 @@
     <control>tablet</control>
   </supports>
   <releases>
+    <release version="0.1.7" date="2026-12-24">
+      <description>
+        <p>The Flatpak installs updates itself through the Flatpak portal and restarts into the new version, on every desktop, instead of relying on a software center.</p>
+      </description>
+    </release>
     <release version="0.1.6" date="2026-12-23">
       <description>
         <p>The built-in Open and Save As dialog can browse the whole system: a Places list with the home folder, existing user folders, bookmarks, the file system root and mounted drives, a parent folder row, Back and Up buttons and a Show hidden files option.</p>
